@@ -5,9 +5,11 @@
 - Windows：`npm run build:pages` → `server/bank.mjs:238 TypeError: Cannot read properties of undefined (reading 'title')`
 - Android：`:app:rustBuildArm64Release` → `Process 'command 'npm'' finished with non-zero exit value 1`
 
-**三个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
+**四个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
 
 > 补充（第二轮 Windows 日志）：`spawnSync npx ENOENT` / `tools/build_static.mjs:11`，见下方「根因 3」。这是 CRLF 修复后暴露出来的下一层 Windows 特有问题，之前被 import 阶段的 TypeError 掩盖了。
+>
+> 补充（第三轮 Windows 日志）：`no method named relaunch found for struct AppHandle` / `src/lib.rs:131`，见下方「根因 4」。前端构建与 Android 均已通过，只剩 Tauri Rust 侧的一行 API 名用错。
 
 ## 根因 1：Windows 的 CRLF（已精确复现）
 
@@ -115,6 +117,34 @@ execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { ...
 ```
 
 `npm ci` 后 `node_modules` 里是真实的 tsc/vite，产出的 `dist/` 就是完整前端。
+
+## 根因 4：`relaunch()` 是 JS API，Rust 侧叫 `restart()`
+
+前端构建过了、Android 也成功了，Windows 最后卡在 Tauri 壳的 Rust 编译：
+
+```
+error[E0599]: no method named `relaunch` found for struct `AppHandle<R>`
+   --> src\lib.rs:131:13
+warning: unused import: `Manager`
+```
+
+`relaunch()` 来自前端包 `@tauri-apps/plugin-process` 的 JS API（`await relaunch()`），**Rust 侧没有这个方法**。Tauri 2 里 `AppHandle<Wry>` 的固有方法是 `restart()`（官方进程插件文档也明确写「请注意 app 是 AppHandle 的实例：`app.restart()`」），新版返回 `!`。
+
+`warning: unused import: Manager` 是同一处的连带信息：`app.config()` / `app.handle()` 在 Tauri 2 里是固有方法，`WebviewWindowBuilder::from_config` 的泛型约束也不需要把 trait 导入作用域，所以 `use tauri::Manager` 纯属多余。
+
+Android 之所以不受影响：`install_app_update` 的桌面实现在 `#[cfg(not(any(target_os = "android", target_os = "ios")))]` 分支里，移动端走的是同名占位命令，根本不编译这行。
+
+### 修复（改仓库文件，需要 commit）
+
+`src-tauri/src/lib.rs` 三处小改：
+
+1. `use tauri::{Manager, WebviewWindowBuilder};` → `use tauri::WebviewWindowBuilder;`
+2. `app.relaunch();` → `app.restart();`
+3. 函数上加 `#[allow(unreachable_code)]`，因为 `restart()` 返回 `!`，其后的 `Ok(())` 会触发不可达代码警告（不是错误，但顺手清干净）
+
+没有引入新 crate：`restart()` 是 `tauri = "2"` 自带的，不需要 `tauri-plugin-process` 的 Rust 依赖或插件注册。行为与原设计一致——updater 下载安装签名包后重启应用。
+
+**注意**：`restart()` 在 Windows 上会立即重启进程，而 NSIS 安装器本身可能也会拉起应用。若实测出现双实例，把这一行换成 `app.request_restart();`（较新 Tauri 2 提供，触发 `ExitRequested` 而非立即重启），或干脆去掉——安装器通常会自行重启。当前先保持最小改动。
 
 ## 怎么应用补丁
 

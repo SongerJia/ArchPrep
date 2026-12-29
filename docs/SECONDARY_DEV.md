@@ -143,6 +143,7 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 | 现象 | 处理 |
 |---|---|
 | Windows 构建 `TypeError: Cannot read properties of undefined (reading 'title')` 在 `server/bank.mjs:238` | `actions/checkout@v4` 在 Windows 上默认 `core.autocrlf=true`，把 `.md`/`.jsonl` 转成 CRLF，导致三色卡正则匹配 0 张、`cards.length` 从 39 掉到 11。工作流已在 `npm ci` 后调用 `tools/normalize-eol.mjs` 归一为 LF，勿删该步骤 |
+| `no method named relaunch found for struct AppHandle` 在 `src/lib.rs` | `relaunch()` 是 `@tauri-apps/plugin-process` 的 JS API，Rust 侧应使用 `AppHandle::restart()`。已修正并删掉多余的 `Manager` 导入 |
 | `spawnSync npx ENOENT` 在 `tools/build_static.mjs:11` | 上游构建脚本用 `execFileSync('npx', ...)`，Windows 只有 `npx.cmd`，Node 不带 shell 时无法解析。工作流已用 `tools/patch-build-static.mjs` 改为直接调本地 `node_modules/typescript/bin/tsc` 与 `node_modules/vite/bin/vite.js` |
 | Android `:app:rustBuildArm64Release` 报 `Process 'command 'npm'' finished with non-zero exit value 1` | Tauri 生成的 Gradle `BuildTask.kt` 会执行 `npm run -- tauri android android-studio-script`，但上游 `package.json` 没有 `tauri` 脚本、也没装本地 CLI。工作流已用 `tools/prepare-tauri-cli.mjs` 在 CI 工作区临时补上，并把 `android init/build` 改为 `npm run tauri --` |
 | 打包后没有 `.sig` / `latest.json` 生成失败 | 检查 `TAURI_SIGNING_PRIVATE_KEY` 是否配置；环境变量名是 `TAURI_SIGNING_PRIVATE_KEY`（不是 v1 的 `TAURI_PRIVATE_KEY`） |

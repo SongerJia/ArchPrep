@@ -1,4 +1,4 @@
-use tauri::{Manager, WebviewWindowBuilder};
+use tauri::WebviewWindowBuilder;
 
 // 注入到 WebView 的「检查更新」小组件，不修改上游 src/ 下任何前端源码。
 const UPDATE_WIDGET_JS: &str = include_str!("../update-widget.js");
@@ -119,6 +119,7 @@ async fn check_app_update() -> Result<UpdateInfo, String> {
 // 桌面端：重新检查后下载并安装已签名更新包，完成后重启应用。
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
+#[allow(unreachable_code)] // Tauri 2 的 AppHandle::restart() 返回 !，其后的 Ok(()) 不可达
 async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
 
@@ -128,7 +129,8 @@ async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
             .download_and_install(|_, _| {}, || {})
             .await
             .map_err(|e| e.to_string())?;
-        app.relaunch();
+        // relaunch() 是 @tauri-apps/plugin-process 的 JS API；Rust 侧对应 AppHandle::restart()。
+        app.restart();
     }
     Ok(())
 }
