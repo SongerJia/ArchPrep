@@ -5,7 +5,9 @@
 - Windows：`npm run build:pages` → `server/bank.mjs:238 TypeError: Cannot read properties of undefined (reading 'title')`
 - Android：`:app:rustBuildArm64Release` → `Process 'command 'npm'' finished with non-zero exit value 1`
 
-**四个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
+**五个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
+
+> 补充（第四轮 Windows 日志）：`failed to decode secret key: incorrect updater private key password: Wrong password for that key`，见下方「根因 5」。此时 NSIS / MSI 两个安装包其实已经打出来了，只差 updater 更新包签名。
 
 > 补充（第二轮 Windows 日志）：`spawnSync npx ENOENT` / `tools/build_static.mjs:11`，见下方「根因 3」。这是 CRLF 修复后暴露出来的下一层 Windows 特有问题，之前被 import 阶段的 TypeError 掩盖了。
 >
@@ -145,6 +147,61 @@ Android 之所以不受影响：`install_app_update` 的桌面实现在 `#[cfg(n
 没有引入新 crate：`restart()` 是 `tauri = "2"` 自带的，不需要 `tauri-plugin-process` 的 Rust 依赖或插件注册。行为与原设计一致——updater 下载安装签名包后重启应用。
 
 **注意**：`restart()` 在 Windows 上会立即重启进程，而 NSIS 安装器本身可能也会拉起应用。若实测出现双实例，把这一行换成 `app.request_restart();`（较新 Tauri 2 提供，触发 `ExitRequested` 而非立即重启），或干脆去掉——安装器通常会自行重启。当前先保持最小改动。
+
+## 根因 5：updater 私钥与密码不配对
+
+这一轮 Windows 日志里，**Rust 编译、NSIS、WiX 全部成功**：
+
+```
+Finished `release` profile ... Built application at: ...\archprep.exe
+Finished 2 bundles at: ..._x64-setup.exe (80.40 MiB), ..._x64_en-US.msi (80.97 MiB)
+failed to decode secret key: incorrect updater private key password: Wrong password for that key
+```
+
+失败的不是打包，而是 `bundle.createUpdaterArtifacts: true` 触发的**更新包签名**——Tauri 在生成 nsis / msi 之后，还要产出带 `.sig` 的 zip 更新包，此时用 `TAURI_SIGNING_PRIVATE_KEY` + `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 解密私钥。签名失败 → `make-latest-json.mjs` 找不到 `.zip + .sig`，整条 job 判失败。
+
+另外日志里两个 warning 是**无害**的：`RELEASES_API` 与 `semver_tuple` 只被移动端 `check_app_update` 使用，Windows 编译时 `#[cfg(any(target_os = "android", target_os = "ios"))]` 分支不参与，所以 dead_code。已给这两个符号补上同样的 cfg，日志会干净。
+
+### 最常见的原因：空值 Secret
+
+`tauri signer generate -w ~/.tauri/archprep.key` 不传 `-p` 时会**提示输入密码**，按两次回车就是「无密码密钥」。官方文档说 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 是可选的，很多人于是创建了这个 Secret 但值为空——GitHub Actions 会把它作为**空字符串环境变量**注入，Tauri CLI 拿到的是 `Some("")` 而不是「未设置」，于是拿空密码去解密一个被标记为加密的密钥，报 `Wrong password for that key`。
+
+Tauri 上游自己也记录过这类空密码问题（`#14829` / PR `#14957`）：minisign 生成 `Some("")` 的密钥时会设置 `kdf_alg = KDF_ALG` 却跳过实际加密，之后解密校验和不匹配，错误信息正是这句。
+
+> 我在初版 `SECONDARY_DEV.md` 里写了「没设就留空或填空串」，这一句就是坑，现已更正为「无密码密钥请直接不要创建这个 Secret」。
+
+其他可能：重新 `signer generate` 覆盖了密钥但密码 Secret 还是旧的；把 `.pub` 公钥内容填进了私钥 Secret；Secret 粘贴时尾部多了空格或换行；三个 Secret 来自不同批次的密钥。
+
+### 修复（两层）
+
+**第一层：CI 侧自动规避 + 快速失败**（改 `release.yml`，无需动你的 Secret）
+
+1. 新增 `Verify updater signing key (fail fast)` 步骤，在 5 分钟 Rust 编译**之前**用 `npx @tauri-apps/cli@2 signer sign` 对一个临时文件试签。参数已核实：`-k/--private-key` 读 `TAURI_SIGNING_PRIVATE_KEY`，`-p/--password` 读 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。配对错误时 10 秒内失败并打印排查清单。
+2. 自检和 `Build Tauri Windows bundles` 两步里都加：密码变量为空时 `unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。这样空值 Secret 不再被当作 `Some("")`，**无密码密钥可以直接跑通，不必改任何 Secret**。
+
+**第二层：如果你确实设过密码，同步三个 Secret**
+
+```bash
+# 明确指定密码重新生成一对（CI=1 跳过交互提示）
+CI=1 npx --yes @tauri-apps/cli@2 signer generate -w ~/.tauri/archprep.key -p '你的密码' -f
+```
+把 `archprep.key` 全文 → `TAURI_SIGNING_PRIVATE_KEY`，该密码一字不差 → `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，`archprep.key.pub` 全文 → `TAURI_UPDATER_PUBKEY`。
+
+⚠️ **轮换密钥会让已装出去的旧客户端无法验签新更新包**（它们内置的是旧公钥），只能重新下载完整安装包。如果 v1.0.4 还没实际分发给用户，现在轮换没有代价；已经发过就尽量找回原密码，别轮换。
+
+本地先验证配对，不用等 CI：
+
+```bash
+printf 'check' > .sign-check.txt
+TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/archprep.key)" \
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD='你的密码' \
+npx --yes @tauri-apps/cli@2 signer sign .sign-check.txt
+```
+能输出签名即配对成功；报 `Wrong password for that key` 就是密码不对。无密码密钥把 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 整行删掉试。
+
+### 关于日志里那几条下载链接
+
+`https://api.github.com/repos/SongerJia/ArchPrep/releases/latest`、NSIS 3.13、`nsis_tauri_utils`、`wix314-binaries.zip` 这几条是资源解析提示，**不是 CI 失败原因**：日志里 `Downloading ...` / `Info validating hash` / `Info extracting NSIS` / `Info extracting WIX` 全部成功，安装包都打出来了。其中 releases/latest API 是客户端「检查更新」在用的地址，跟构建无关。
 
 ## 怎么应用补丁
 

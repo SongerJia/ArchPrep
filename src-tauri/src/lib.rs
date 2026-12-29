@@ -3,6 +3,8 @@ use tauri::WebviewWindowBuilder;
 // 注入到 WebView 的「检查更新」小组件，不修改上游 src/ 下任何前端源码。
 const UPDATE_WIDGET_JS: &str = include_str!("../update-widget.js");
 
+// 仅移动端检查更新使用；桌面端走 updater 插件，编译时不应产生 dead_code 警告。
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const RELEASES_API: &str = "https://api.github.com/repos/SongerJia/ArchPrep/releases/latest";
 
 #[derive(serde::Serialize, Clone)]
@@ -35,6 +37,7 @@ fn idle_info() -> UpdateInfo {
     }
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn semver_tuple(v: &str) -> (u64, u64, u64) {
     let mut parts = v.trim().trim_start_matches('v').split(['.', '-', '+']);
     let mut next = || parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);

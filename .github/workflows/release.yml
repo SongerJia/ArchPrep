@@ -72,12 +72,46 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
         run: node tools/prepare-build.mjs
 
+      # 在 5 分钟的 Rust 编译之前先验证私钥/密码配对，避免浪费整个构建。
+      - name: Verify updater signing key (fail fast)
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          set -e
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "::error::缺少 Secret TAURI_SIGNING_PRIVATE_KEY（私钥文件全文或 base64 内容）"; exit 1
+          fi
+          if [ -z "${TAURI_UPDATER_PUBKEY:-}" ] || [ "$TAURI_UPDATER_PUBKEY" = "REPLACE_WITH_TAURI_SIGNER_PUBLIC_KEY" ]; then
+            echo "::error::缺少或未替换 Secret TAURI_UPDATER_PUBKEY（公钥内容）"; exit 1
+          fi
+          # 值为空的 Secret 会注入空字符串，Tauri CLI 会当成 Some("") 去解密无密码密钥，
+          # 报 "incorrect updater private key password: Wrong password for that key"。
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            echo "[verify] 密钥无密码，已不注入 password 变量"
+          fi
+          printf 'archprep-updater-sign-check' > .sign-check.txt
+          if ! npx --yes @tauri-apps/cli@2 signer sign .sign-check.txt; then
+            echo "::error::私钥与密码不配对。请核对 TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD / TAURI_UPDATER_PUBKEY 是否来自同一次 signer generate，且没有多余空格或换行"
+            rm -f .sign-check.txt .sign-check.txt.sig
+            exit 1
+          fi
+          rm -f .sign-check.txt .sign-check.txt.sig
+          echo "[verify] 签名密钥自检通过"
+
       - name: Build Tauri Windows bundles
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 
       - name: Generate updater latest.json
         env:

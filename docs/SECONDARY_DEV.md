@@ -59,7 +59,7 @@ npx --yes @tauri-apps/cli@2 signer generate -w ~/.tauri/archprep.key
 |---|---|
 | `TAURI_UPDATER_PUBKEY` | `archprep.key.pub` 的**内容**（不是路径） |
 | `TAURI_SIGNING_PRIVATE_KEY` | `archprep.key` 的完整内容 |
-| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成时设的密码；没设就留空或填空串 |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | 生成时设的密码；**无密码密钥请直接不要创建这个 Secret**（不要建空值 Secret，见 `docs/CI_FIXES.md` 根因 5） |
 
 > 公钥可公开，私钥务必离线备份。`tools/prepare-build.mjs` 会在每次 CI 构建时把公钥写进 `src-tauri/tauri.conf.json`，避免把密钥信息固化在仓库里。
 
@@ -143,6 +143,7 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 | 现象 | 处理 |
 |---|---|
 | Windows 构建 `TypeError: Cannot read properties of undefined (reading 'title')` 在 `server/bank.mjs:238` | `actions/checkout@v4` 在 Windows 上默认 `core.autocrlf=true`，把 `.md`/`.jsonl` 转成 CRLF，导致三色卡正则匹配 0 张、`cards.length` 从 39 掉到 11。工作流已在 `npm ci` 后调用 `tools/normalize-eol.mjs` 归一为 LF，勿删该步骤 |
+| `failed to decode secret key: incorrect updater private key password: Wrong password for that key` | 私钥与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 不配对，或把「无密码」密钥配成了空值 Secret。工作流已加 `Verify updater signing key (fail fast)` 快速自检，并在 build 前 unset 空密码变量 |
 | `no method named relaunch found for struct AppHandle` 在 `src/lib.rs` | `relaunch()` 是 `@tauri-apps/plugin-process` 的 JS API，Rust 侧应使用 `AppHandle::restart()`。已修正并删掉多余的 `Manager` 导入 |
 | `spawnSync npx ENOENT` 在 `tools/build_static.mjs:11` | 上游构建脚本用 `execFileSync('npx', ...)`，Windows 只有 `npx.cmd`，Node 不带 shell 时无法解析。工作流已用 `tools/patch-build-static.mjs` 改为直接调本地 `node_modules/typescript/bin/tsc` 与 `node_modules/vite/bin/vite.js` |
 | Android `:app:rustBuildArm64Release` 报 `Process 'command 'npm'' finished with non-zero exit value 1` | Tauri 生成的 Gradle `BuildTask.kt` 会执行 `npm run -- tauri android android-studio-script`，但上游 `package.json` 没有 `tauri` 脚本、也没装本地 CLI。工作流已用 `tools/prepare-tauri-cli.mjs` 在 CI 工作区临时补上，并把 `android init/build` 改为 `npm run tauri --` |
