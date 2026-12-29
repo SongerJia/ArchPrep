@@ -143,6 +143,7 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 | 现象 | 处理 |
 |---|---|
 | Windows 构建 `TypeError: Cannot read properties of undefined (reading 'title')` 在 `server/bank.mjs:238` | `actions/checkout@v4` 在 Windows 上默认 `core.autocrlf=true`，把 `.md`/`.jsonl` 转成 CRLF，导致三色卡正则匹配 0 张、`cards.length` 从 39 掉到 11。工作流已在 `npm ci` 后调用 `tools/normalize-eol.mjs` 归一为 LF，勿删该步骤 |
+| `spawnSync npx ENOENT` 在 `tools/build_static.mjs:11` | 上游构建脚本用 `execFileSync('npx', ...)`，Windows 只有 `npx.cmd`，Node 不带 shell 时无法解析。工作流已用 `tools/patch-build-static.mjs` 改为直接调本地 `node_modules/typescript/bin/tsc` 与 `node_modules/vite/bin/vite.js` |
 | Android `:app:rustBuildArm64Release` 报 `Process 'command 'npm'' finished with non-zero exit value 1` | Tauri 生成的 Gradle `BuildTask.kt` 会执行 `npm run -- tauri android android-studio-script`，但上游 `package.json` 没有 `tauri` 脚本、也没装本地 CLI。工作流已用 `tools/prepare-tauri-cli.mjs` 在 CI 工作区临时补上，并把 `android init/build` 改为 `npm run tauri --` |
 | 打包后没有 `.sig` / `latest.json` 生成失败 | 检查 `TAURI_SIGNING_PRIVATE_KEY` 是否配置；环境变量名是 `TAURI_SIGNING_PRIVATE_KEY`（不是 v1 的 `TAURI_PRIVATE_KEY`） |
 | 客户端提示更新但安装失败 | `latest.json` 的 `signature` 必须是 `.sig` 文件的**内容**；`url` 必须指向 Release 里的 `.zip` 更新包 |
@@ -154,7 +155,7 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 
 ## CI 修复记录（v1.0.1）
 
-`.github/workflows/release.yml` 的两个 job 各新增一步 `Normalize line endings (LF)`（调用 `tools/normalize-eol.mjs`），Android job 另新增 `Prepare Tauri CLI for Gradle build task`（调用 `tools/prepare-tauri-cli.mjs`）并把 `android init/build` 改为 `npm run tauri --`。两个脚本都只在 CI runner 工作区生效，**不改动仓库里任何上游文件**，因此 `sync-upstream` 合并仍然零冲突。详见 `docs/CI_FIXES.md`。
+`.github/workflows/release.yml` 的两个 job 各新增 `Normalize line endings (LF)`（`tools/normalize-eol.mjs`）与 `Patch build script`（`tools/patch-build-static.mjs`），Android job 另新增 `Prepare Tauri CLI for Gradle build task`（`tools/prepare-tauri-cli.mjs`）并把 `android init/build` 改为 `npm run tauri --`。三个脚本都只在 CI runner 工作区生效，**不改动仓库里任何上游文件**，因此 `sync-upstream` 合并仍然零冲突。详见 `docs/CI_FIXES.md`。
 
 以后若 Gradle 层再出现看不清的失败，可用官方文档里的调试参数定位（不影响本修复）：
 

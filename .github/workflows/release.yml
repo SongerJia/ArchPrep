@@ -38,6 +38,11 @@ jobs:
       - name: Normalize line endings (LF)
         run: node tools/normalize-eol.mjs
 
+      # 上游 build_static.mjs 用 execFileSync('npx', ...)，Windows 上只有 npx.cmd，
+      # Node 不带 shell 时 spawnSync npx ENOENT，改为直接调本地 tsc / vite 入口。
+      - name: Patch build script for Windows
+        run: node tools/patch-build-static.mjs
+
       - name: Build offline static frontend
         env:
           VITE_BASE: './'
@@ -123,6 +128,9 @@ jobs:
 
       - name: Normalize line endings (LF)
         run: node tools/normalize-eol.mjs
+
+      - name: Patch build script (avoid npx shim)
+        run: node tools/patch-build-static.mjs
 
       - name: Build offline static frontend
         env:

@@ -5,7 +5,9 @@
 - Windows：`npm run build:pages` → `server/bank.mjs:238 TypeError: Cannot read properties of undefined (reading 'title')`
 - Android：`:app:rustBuildArm64Release` → `Process 'command 'npm'' finished with non-zero exit value 1`
 
-**两个失败互相独立，根因不同，但都不需要改上游源码。**
+**三个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
+
+> 补充（第二轮 Windows 日志）：`spawnSync npx ENOENT` / `tools/build_static.mjs:11`，见下方「根因 3」。这是 CRLF 修复后暴露出来的下一层 Windows 特有问题，之前被 import 阶段的 TypeError 掩盖了。
 
 ## 根因 1：Windows 的 CRLF（已精确复现）
 
@@ -69,6 +71,50 @@ npm run -- tauri android android-studio-script ...
 同时把 Android job 的 `android init` 和 `android build` 两条命令从 `npx --yes @tauri-apps/cli@2 ...` 改为 `npm run tauri -- ...`，使 `tauri android init` 在 npm 脚本上下文中执行，生成的 Gradle BuildTask 自然指向可用的 `npm run -- tauri ...`。
 
 Windows job 不需要这套（没有 Gradle BuildTask），保留 `npx` 即可。
+
+## 根因 3：Windows 上 `execFileSync('npx', ...)` 找不到 npx
+
+CRLF 修好之后，`server/bank.mjs` 能正常 import，于是执行流第一次走到 `tools/build_static.mjs` 第 11 行：
+
+```js
+execFileSync('npx', ['tsc', '--noEmit'], { stdio: 'inherit' })
+execFileSync('npx', ['vite', 'build'], { ... })
+```
+
+Windows 的 `actions/setup-node` 只在 PATH 里放 `npx.cmd`（npm 的 cmd shim），没有无扩展名的 `npx`。Node 的 `execFileSync` 不带 `shell` 时不会用 `cmd.exe` 去解析 `.cmd`，于是：
+
+```
+Error: spawnSync npx ENOENT   (errno -4058, syscall: 'spawnSync npx', path: 'npx')
+```
+
+这也解释了为什么第一轮日志没出现它：ESM 的静态 import 先加载 `../server/bank.mjs`，CRLF 版在那一步就抛 TypeError，模块体根本没执行。
+
+注意这跟 Gradle 无关。你贴的 Gradle CLI 文档里 `--warning-mode all` 只列弃用警告；要看子进程真实错误用 `--stacktrace` / `--info`。当前的错误发生在 npm 脚本里，连 Gradle 都还没启动。
+
+### 修复
+
+新增 `tools/patch-build-static.mjs`，在两个 job 的 `npm ci` 之后、`build:pages` 之前调用（只改 CI 工作区，不提交、幂等）。把两处调用改成用当前 Node 直接执行本地入口：
+
+```js
+execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'], { stdio: 'inherit' })
+execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build'], { ... })
+```
+
+`typescript@5.9.3` 的 bin 是 `bin/tsc`，`vite@7.3.8` 的 bin 是 `bin/vite.js`，两者都在 devDependencies，`npm ci` 后必然存在。这个写法不依赖 `npx` / `npm.cmd` / shell / PATH，Linux 与 Windows 一致。
+
+沙盒验证（用桩替换真实 tsc/vite 以验证调用形式与后续链路）：
+
+```
+[build:pages] Building frontend with VITE_STATIC=1 VITE_BASE=./
+[stub tsc] --noEmit
+[stub vite] build
+[build:pages] Exporting 2702 questions and 39 cards...
+[build:pages] Exam info ready: source=offline, batch=2026年下半年软考, regions=35 ...
+[build:pages] Copied data/assets -> dist/data/assets
+[build:pages] Done! Static site generated in dist/
+```
+
+`npm ci` 后 `node_modules` 里是真实的 tsc/vite，产出的 `dist/` 就是完整前端。
 
 ## 怎么应用补丁
 
