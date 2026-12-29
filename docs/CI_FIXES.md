@@ -5,9 +5,11 @@
 - Windows：`npm run build:pages` → `server/bank.mjs:238 TypeError: Cannot read properties of undefined (reading 'title')`
 - Android：`:app:rustBuildArm64Release` → `Process 'command 'npm'' finished with non-zero exit value 1`
 
-**五个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
+**六个失败互相独立，根因不同，但都不需要改仓库里的上游源码。**
 
 > 补充（第四轮 Windows 日志）：`failed to decode secret key: incorrect updater private key password: Wrong password for that key`，见下方「根因 5」。此时 NSIS / MSI 两个安装包其实已经打出来了，只差 updater 更新包签名。
+>
+> 补充（第五轮 Windows 日志）：`[make-latest-json] 未找到 .zip + .sig 更新包`，见下方「根因 6」。签名已经成功，只是清单生成脚本按旧约定找错了产物形态。
 
 > 补充（第二轮 Windows 日志）：`spawnSync npx ENOENT` / `tools/build_static.mjs:11`，见下方「根因 3」。这是 CRLF 修复后暴露出来的下一层 Windows 特有问题，之前被 import 阶段的 TypeError 掩盖了。
 >
@@ -202,6 +204,44 @@ npx --yes @tauri-apps/cli@2 signer sign .sign-check.txt
 ### 关于日志里那几条下载链接
 
 `https://api.github.com/repos/SongerJia/ArchPrep/releases/latest`、NSIS 3.13、`nsis_tauri_utils`、`wix314-binaries.zip` 这几条是资源解析提示，**不是 CI 失败原因**：日志里 `Downloading ...` / `Info validating hash` / `Info extracting NSIS` / `Info extracting WIX` 全部成功，安装包都打出来了。其中 releases/latest API 是客户端「检查更新」在用的地址，跟构建无关。
+
+## 根因 6：Tauri 2 的 Windows 更新包是 `.exe`，不是 `.zip`
+
+签名问题解决后，`tauri build` 成功退出，但下一步报：
+
+```
+[make-latest-json] 未找到 .zip + .sig 更新包。请确认 bundle.createUpdaterArtifacts=true 且已设置 TAURI_SIGNING_PRIVATE_KEY。
+```
+
+报错文案有点误导——`createUpdaterArtifacts: true` 和私钥都没问题。真正原因是**初版 `make-latest-json.mjs` 按 Tauri v1 的产物假设，只找 `bundle/nsis|msi/*.zip` + `*.zip.sig`**。
+
+Tauri 2 里 `bundle.createUpdaterArtifacts: true` 在 Windows 上的默认更新包是 **NSIS 的 `*-setup.exe` 本身**，签名是同目录的 **`*-setup.exe.sig`**。`latest.json` 的 `url` 应该直接指向这个 exe，`signature` 取同名 `.sig` 内容，`installMode: passive` 下客户端下载签名 exe 后运行 NSIS 静默安装。只有把 `createUpdaterArtifacts` 设为 **`"v1Compatible"`** 才会额外生成 `*.nsis.zip` / `*.msi.zip` 这类旧式包裹包（官方文档说该设置将在 v3 移除）。
+
+也就是说：签名成功了，`.exe.sig` 就在 `bundle/nsis/` 里，只是脚本没认它。
+
+### 修复（只改一个脚本）
+
+重写 `tools/make-latest-json.mjs`：
+
+1. **递归扫描** `src-tauri/target/release/bundle` 下所有文件并打印清单，失败时一眼能看到实际产物。
+2. **按 `.sig` 文件反推被签名的产物**（去掉 `.sig` 后缀、确认同名文件存在），不再硬编码 `.zip`。
+3. 优先级：NSIS `setup.exe`（Tauri 2 默认）> `.nsis.zip` > `.msi.zip` > 其它 `.zip` > 其它；同时存在时优先 exe 并列出备选。
+4. 找不到组合时给出**精确诊断**：区分「有安装包但缺签名」（→ 私钥/密码问题、检查空值 Secret）和「连安装包都没有」（→ 打包失败或目录不对）。
+
+`latest.json` 结构不变（`version` / `notes` / `pub_date` / `platforms.windows-x86_64.{signature,url}`），只是 `url` 现在指向 exe。
+
+沙盒实测四种场景：
+
+| 场景 | 结果 |
+|---|---|
+| 只有 `setup.exe` + `.exe.sig` | 选中 exe，url 指向 exe，签名正确写入 |
+| 只有 `.nsis.zip` + `.sig`（v1Compatible） | 选中 zip，兼容旧形态 |
+| 只有安装包、无 `.sig` | 列出缺失签名并给出三条私钥排查指引，退出 1 |
+| exe 与 nsis.zip 同时存在 | 优先 exe，并把 zip 列为备选 |
+
+`.sig` 不需要作为 Release 资产上传——签名文本已经嵌进 `latest.json`；但 **exe 本身必须在 Release 上**，`Collect release assets` 步骤已经复制了 `bundle/nsis/*.exe`，保持不变即可。
+
+> 备选做法：把 `tauri.conf.json` 的 `createUpdaterArtifacts` 改成 `"v1Compatible"`，让 bundler 产出 `.nsis.zip`，初版脚本就能跑。但不推荐——官方文档说该设置 v3 会删除，且新脚本两种形态都支持，改脚本更通用。
 
 ## 怎么应用补丁
 

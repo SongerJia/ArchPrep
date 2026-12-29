@@ -143,6 +143,7 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 | 现象 | 处理 |
 |---|---|
 | Windows 构建 `TypeError: Cannot read properties of undefined (reading 'title')` 在 `server/bank.mjs:238` | `actions/checkout@v4` 在 Windows 上默认 `core.autocrlf=true`，把 `.md`/`.jsonl` 转成 CRLF，导致三色卡正则匹配 0 张、`cards.length` 从 39 掉到 11。工作流已在 `npm ci` 后调用 `tools/normalize-eol.mjs` 归一为 LF，勿删该步骤 |
+| `[make-latest-json] 未找到 .zip + .sig 更新包` | Tauri 2 的 Windows 更新包是 `setup.exe` + `.exe.sig`，不是 `.zip`。脚本已改为按 `.sig` 反推产物并递归扫描 bundle 目录，兼容 exe / nsis.zip / msi.zip |
 | `failed to decode secret key: incorrect updater private key password: Wrong password for that key` | 私钥与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 不配对，或把「无密码」密钥配成了空值 Secret。工作流已加 `Verify updater signing key (fail fast)` 快速自检，并在 build 前 unset 空密码变量 |
 | `no method named relaunch found for struct AppHandle` 在 `src/lib.rs` | `relaunch()` 是 `@tauri-apps/plugin-process` 的 JS API，Rust 侧应使用 `AppHandle::restart()`。已修正并删掉多余的 `Manager` 导入 |
 | `spawnSync npx ENOENT` 在 `tools/build_static.mjs:11` | 上游构建脚本用 `execFileSync('npx', ...)`，Windows 只有 `npx.cmd`，Node 不带 shell 时无法解析。工作流已用 `tools/patch-build-static.mjs` 改为直接调本地 `node_modules/typescript/bin/tsc` 与 `node_modules/vite/bin/vite.js` |
