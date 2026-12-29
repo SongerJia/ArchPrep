@@ -142,6 +142,8 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 
 | 现象 | 处理 |
 |---|---|
+| Windows 构建 `TypeError: Cannot read properties of undefined (reading 'title')` 在 `server/bank.mjs:238` | `actions/checkout@v4` 在 Windows 上默认 `core.autocrlf=true`，把 `.md`/`.jsonl` 转成 CRLF，导致三色卡正则匹配 0 张、`cards.length` 从 39 掉到 11。工作流已在 `npm ci` 后调用 `tools/normalize-eol.mjs` 归一为 LF，勿删该步骤 |
+| Android `:app:rustBuildArm64Release` 报 `Process 'command 'npm'' finished with non-zero exit value 1` | Tauri 生成的 Gradle `BuildTask.kt` 会执行 `npm run -- tauri android android-studio-script`，但上游 `package.json` 没有 `tauri` 脚本、也没装本地 CLI。工作流已用 `tools/prepare-tauri-cli.mjs` 在 CI 工作区临时补上，并把 `android init/build` 改为 `npm run tauri --` |
 | 打包后没有 `.sig` / `latest.json` 生成失败 | 检查 `TAURI_SIGNING_PRIVATE_KEY` 是否配置；环境变量名是 `TAURI_SIGNING_PRIVATE_KEY`（不是 v1 的 `TAURI_PRIVATE_KEY`） |
 | 客户端提示更新但安装失败 | `latest.json` 的 `signature` 必须是 `.sig` 文件的**内容**；`url` 必须指向 Release 里的 `.zip` 更新包 |
 | Android `NDK not found / linker not found` | 确认 `NDK_HOME` 指向 `$ANDROID_HOME/ndk/27.0.12077973`，且 `sdkmanager` 已装对应版本 |
@@ -149,6 +151,22 @@ npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
 | 首次 Android 构建很慢 | Rust 全量编译 + Gradle 拉依赖属正常，CI 已启用 `Swatinem/rust-cache` |
 | `setup-android` 报 `Failed to find package 'tools'` | 工作流里已带 `packages: 'platform-tools'`，勿删 |
 | 上游合并后 Pages 挂了 | `deploy-pages.yml` 是上游原有工作流且仍按 `/ArchPrep/` 的 base 构建，与本壳的 `VITE_BASE=./` 互不影响 |
+
+## CI 修复记录（v1.0.1）
+
+`.github/workflows/release.yml` 的两个 job 各新增一步 `Normalize line endings (LF)`（调用 `tools/normalize-eol.mjs`），Android job 另新增 `Prepare Tauri CLI for Gradle build task`（调用 `tools/prepare-tauri-cli.mjs`）并把 `android init/build` 改为 `npm run tauri --`。两个脚本都只在 CI runner 工作区生效，**不改动仓库里任何上游文件**，因此 `sync-upstream` 合并仍然零冲突。详见 `docs/CI_FIXES.md`。
+
+以后若 Gradle 层再出现看不清的失败，可用官方文档里的调试参数定位（不影响本修复）：
+
+```bash
+# 在 src-tauri/gen/android 下单独重跑失败任务
+./gradlew :app:rustBuildArm64Release --stacktrace --info --warning-mode all
+
+# 或让 Tauri CLI 打印完整 gradle 输出
+npm run tauri -- android build --apk --debug --target aarch64 --split-per-abi --verbose
+```
+
+`--warning-mode all` 只列弃用警告（日志里 "Deprecated Gradle features … incompatible with Gradle 10" 属于提示，不是失败原因）；真正要看子进程错误用 `--stacktrace` / `--info`。
 
 ## 许可
 

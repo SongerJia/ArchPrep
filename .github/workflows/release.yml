@@ -33,6 +33,11 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      # Windows runner 默认 core.autocrlf=true，会把 Markdown/JSONL 转成 CRLF，
+      # 导致 server/bank.mjs 解析三色卡得到 0 张卡、cards[card-1].title 越界。
+      - name: Normalize line endings (LF)
+        run: node tools/normalize-eol.mjs
+
       - name: Build offline static frontend
         env:
           VITE_BASE: './'
@@ -116,6 +121,9 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      - name: Normalize line endings (LF)
+        run: node tools/normalize-eol.mjs
+
       - name: Build offline static frontend
         env:
           VITE_BASE: './'
@@ -161,8 +169,13 @@ jobs:
       - name: Inject version (pubkey not needed on Android)
         run: node tools/prepare-build.mjs
 
+      # Gradle 的 rustBuildArm64Release 会 shell 出 npm run -- tauri android android-studio-script，
+      # 必须先让 CI 工作区有 tauri 脚本和本地 CLI，且 init 也在 npm 上下文中执行。
+      - name: Prepare Tauri CLI for Gradle build task
+        run: node tools/prepare-tauri-cli.mjs
+
       - name: Init Tauri Android project
-        run: npx --yes @tauri-apps/cli@2 android init
+        run: npm run tauri -- android init
 
       - name: Add INTERNET permission
         run: node tools/patch-android-manifest.mjs
@@ -191,11 +204,11 @@ jobs:
 
       - name: Build Android APK (release signing)
         if: steps.signing.outputs.signed == 'true'
-        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --split-per-abi
+        run: npm run tauri -- android build --apk --target aarch64 --split-per-abi
 
       - name: Build Android APK (debug signing)
         if: steps.signing.outputs.signed != 'true'
-        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target aarch64 --split-per-abi
+        run: npm run tauri -- android build --apk --debug --target aarch64 --split-per-abi
 
       - name: Collect APK
         shell: bash
