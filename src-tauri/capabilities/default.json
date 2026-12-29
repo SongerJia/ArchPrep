@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "ArchPrep 主窗口基础能力；自定义更新命令通过 Rust invoke 调用，无需额外插件权限。",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

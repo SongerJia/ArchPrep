@@ -1,0 +1,93 @@
+name: Sync upstream ArchPrep
+
+# 定时把 yj-liuzepeng/ArchPrep 的 main 合并进本 fork。
+# 二次开发内容全部放在新增文件/目录中，不改动上游已有文件，因此合并极少冲突。
+on:
+  schedule:
+    # 每天 03:17 UTC（北京时间 11:17）
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只检查不推送'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git & upstream
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/yj-liuzepeng/ArchPrep.git
+          git fetch upstream main --tags
+
+      - name: Merge upstream/main
+        id: merge
+        run: |
+          set +e
+          ahead=$(git rev-list --left-right --count HEAD...upstream/main | awk '{print $2}')
+          echo "upstream 领先 ${ahead} 个提交"
+          if [ "$ahead" = "0" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git merge --no-edit --no-ff upstream/main
+          code=$?
+          if [ $code -ne 0 ]; then
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::上游合并产生冲突，已中止，需人工处理"
+          else
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Smoke check after merge
+        if: steps.merge.outputs.changed == 'true' && inputs.dry_run != true
+        run: |
+          npm ci
+          npm test
+          SKIP_LIVE_EXAM_INFO=1 VITE_BASE=./ npm run build:pages
+          test -f dist/static-data/bank.json
+
+      - name: Push to fork
+        if: steps.merge.outputs.changed == 'true' && inputs.dry_run != true
+        run: git push origin HEAD:main
+
+      - name: Report conflict
+        if: steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          title="[sync-upstream] 合并上游存在冲突 $(date -u +%F)"
+          if ! gh issue list --state open --search "$title" --json number | grep -q '"number"'; then
+            gh issue create --title "$title" --body "定时同步上游 yj-liuzepeng/ArchPrep 时产生合并冲突，工作流已中止。请本地 fetch upstream 后手工解决并推送。"
+          fi
+          echo "::error::合并上游存在冲突，详见新建 Issue"
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### 上游同步结果" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 合并提交: ${{ steps.merge.outputs.changed }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 冲突: ${{ steps.merge.outputs.conflict }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 上游 HEAD: $(git rev-parse --short upstream/main)" >> "$GITHUB_STEP_SUMMARY"

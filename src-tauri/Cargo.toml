@@ -1,0 +1,35 @@
+[package]
+name = "archprep"
+version = "0.1.0"
+description = "ArchPrep offline desktop & Android shell"
+authors = ["SongerJia"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "archprep_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-opener = "2"
+
+# 更新插件为桌面端专用，避免移动端编译时引入不被支持的更新包格式。
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+
+# 移动端检查更新走 GitHub API，独立依赖避免依赖插件的 reqwest 重导出。
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

@@ -1,0 +1,222 @@
+name: Build ArchPrep Desktop & Android
+
+# 打 tag（v1.0.0）即自动出 Windows 安装包 + Android APK，并更新客户端检查更新所用的 latest.json。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不含 v，如 1.0.1）；手动运行主要用于调试产物'
+        type: string
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows (NSIS + MSI + updater manifest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build offline static frontend
+        env:
+          VITE_BASE: './'
+          SKIP_LIVE_EXAM_INFO: '1'
+        run: npm run build:pages
+
+      - name: Generate Tauri icon set
+        shell: bash
+        run: npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then tag="${{ github.ref_name }}"; else tag="v${{ inputs.version || '0.1.0' }}"; fi
+          echo "RELEASE_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "Building ${tag}"
+
+      - name: Inject version & updater public key
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: node tools/prepare-build.mjs
+
+      - name: Build Tauri Windows bundles
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
+
+      - name: Generate updater latest.json
+        env:
+          REPO: ${{ github.repository }}
+        run: node tools/make-latest-json.mjs
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cp src-tauri/target/release/bundle/nsis/*.exe dist-release/ || true
+          cp src-tauri/target/release/bundle/nsis/*.zip dist-release/ || true
+          cp src-tauri/target/release/bundle/msi/*.msi dist-release/ || true
+          cp src-tauri/target/release/bundle/msi/*.zip dist-release/ || true
+          test -f dist-release/latest.json
+          ls -lh dist-release
+
+      - name: Upload to GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-release/*.exe
+            dist-release/*.msi
+            dist-release/*.zip
+            dist-release/latest.json
+          generate_release_notes: true
+
+      - name: Upload CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: archprep-windows-${{ env.APP_VERSION }}
+          path: dist-release/
+
+  android:
+    name: Android (arm64 APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build offline static frontend
+        env:
+          VITE_BASE: './'
+          SKIP_LIVE_EXAM_INFO: '1'
+        run: npm run build:pages
+
+      - name: Generate Tauri icon set
+        run: npx --yes @tauri-apps/cli@2 icon src-tauri/icons/icon.png
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android SDK / NDK
+        shell: bash
+        run: |
+          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$sdk_root/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then tag="${{ github.ref_name }}"; else tag="v${{ inputs.version || '0.1.0' }}"; fi
+          echo "RELEASE_TAG=${tag}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${tag#v}" >> "$GITHUB_ENV"
+
+      - name: Inject version (pubkey not needed on Android)
+        run: node tools/prepare-build.mjs
+
+      - name: Init Tauri Android project
+        run: npx --yes @tauri-apps/cli@2 android init
+
+      - name: Add INTERNET permission
+        run: node tools/patch-android-manifest.mjs
+
+      - name: Configure release signing (optional)
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "未配置 keystore，将构建 debug 签名 APK（仅供参考体验，且无法覆盖安装正式包）"
+            exit 0
+          fi
+          ks="src-tauri/gen/android/app/archprep-release.jks"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$ks" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" \
+            > src-tauri/gen/android/keystore.properties
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "已写入 keystore.properties"
+
+      - name: Build Android APK (release signing)
+        if: steps.signing.outputs.signed == 'true'
+        run: npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 --split-per-abi
+
+      - name: Build Android APK (debug signing)
+        if: steps.signing.outputs.signed != 'true'
+        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target aarch64 --split-per-abi
+
+      - name: Collect APK
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -exec cp {} dist-release/ \;
+          cd dist-release
+          for f in *.apk; do
+            [ -e "$f" ] || continue
+            mv "$f" "ArchPrep_${APP_VERSION}_arm64.apk"
+          done
+          ls -lh
+
+      - name: Upload to GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*.apk
+
+      - name: Upload CI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: archprep-android-${{ env.APP_VERSION }}
+          path: dist-release/
